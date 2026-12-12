@@ -1,0 +1,260 @@
+<title>Hand shards</title>
+<meta name="claude:search" content="Interactive 3D particle toy. Glowing green and yellow needle shards form a ring, a spiral sphere, a stream or falling swords depending on a hand gesture, tracked by webcam or simulated with mouse and buttons. Looks like a hand-tracking Three.js particle demo.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* Layout: full-bleed WebGL stage, HUD top-left, gesture controls docked bottom. Single dark look by choice. */
+:root{
+  --bg:#070a1c; --bg2:#1a1740; --fg:#e8ecff; --dim:#8c93c4;
+  --green:#5cff8a; --yellow:#ffd23f; --panel:rgba(14,16,40,.72); --line:rgba(150,160,255,.22);
+  --display:"Space Grotesk",system-ui,sans-serif; --body:"Inter",system-ui,sans-serif;
+  color-scheme:dark;
+}
+html,body{height:100%}
+body{margin:0;background:radial-gradient(120% 90% at 50% 0%,var(--bg2),var(--bg) 70%) var(--bg);color:var(--fg);font-family:var(--body);overflow:hidden;
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));box-sizing:border-box}
+#stage{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+.hud{position:relative;z-index:2;pointer-events:none;padding-top:14px;display:flex;justify-content:space-between;gap:12px}
+h1{font:600 15px/1.2 var(--display);letter-spacing:.14em;text-transform:uppercase;margin:0}
+.readout{font:500 12px/1.4 var(--body);color:var(--dim);margin-top:4px;max-width:34ch}
+.readout b{color:var(--green);font-weight:600}
+#cam{width:96px;height:72px;object-fit:cover;transform:scaleX(-1);border-radius:6px;border:1px solid var(--line);display:none;background:#000}
+.dock{position:fixed;z-index:3;left:0;right:0;bottom:0;display:flex;flex-direction:column;align-items:center;gap:10px;
+  padding:12px max(16px,env(safe-area-inset-left,0px)) calc(14px + env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-right,0px))}
+.row{display:flex;flex-wrap:wrap;justify-content:center;gap:8px}
+button{font:500 13px/1 var(--body);color:var(--fg);background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:10px 14px;cursor:pointer;backdrop-filter:blur(6px)}
+button:hover{border-color:var(--green)}
+button:focus-visible{outline:2px solid var(--yellow);outline-offset:2px}
+button[aria-pressed="true"]{background:var(--green);color:#04210e;border-color:var(--green)}
+button kbd{font:600 11px var(--body);opacity:.6;margin-left:6px}
+.cam{border-color:var(--yellow);color:var(--yellow)}
+#status{font-size:12px;color:var(--dim);text-align:center;min-height:1.4em;max-width:60ch}
+</style>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&display=swap">
+
+<canvas id="stage"></canvas>
+<div class="hud">
+  <div>
+    <h1>Hand shards</h1>
+    <div class="readout">Gesture: <b id="modeName">Open hand</b>. <span id="hint">Move the pointer to steer. Pick a gesture below.</span></div>
+  </div>
+  <video id="cam" playsinline muted></video>
+</div>
+<div class="dock">
+  <div class="row" id="modes" role="group" aria-label="Gesture">
+    <button data-mode="ring" aria-pressed="true">Open hand<kbd>1</kbd></button>
+    <button data-mode="sphere" aria-pressed="false">Fist<kbd>2</kbd></button>
+    <button data-mode="sword" aria-pressed="false">Rock sign<kbd>3</kbd></button>
+    <button data-mode="follow" aria-pressed="false">Follow<kbd>4</kbd></button>
+    <button class="cam" id="camBtn">Use webcam</button>
+  </div>
+  <div id="status">Pointer mode. Webcam hand tracking works when this file is opened in your own browser.</div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+(function(){
+const N = 1400, TRAIL = 70;
+const NAMES = {ring:'Open hand', sphere:'Fist', sword:'Rock sign', follow:'Follow'};
+const HINTS = {
+  ring:'A ring of shards bursts open around the hand.',
+  sphere:'Shards pull into a spinning spiral sphere.',
+  sword:'Swords rain down across the screen.',
+  follow:'Shards stream along your hand path.'
+};
+
+const canvas = document.getElementById('stage');
+const renderer = new THREE.WebGLRenderer({canvas, antialias:true, alpha:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(50,1,0.1,100);
+camera.position.z = 6;
+
+function resize(){
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w,h,false);
+  camera.aspect = w/h;
+  camera.position.z = w/h < 0.8 ? 8.5 : 6;
+  camera.updateProjectionMatrix();
+}
+addEventListener('resize',resize); resize();
+
+// stars
+{
+  const g = new THREE.BufferGeometry(), p = new Float32Array(600*3);
+  for(let i=0;i<600;i++){p[i*3]=(Math.random()-.5)*40;p[i*3+1]=(Math.random()-.5)*24;p[i*3+2]=-8-Math.random()*10;}
+  g.setAttribute('position',new THREE.BufferAttribute(p,3));
+  scene.add(new THREE.Points(g,new THREE.PointsMaterial({color:0x9aa6ff,size:0.05,transparent:true,opacity:.6})));
+}
+
+const mat = new THREE.MeshBasicMaterial({transparent:true,opacity:.92,blending:THREE.AdditiveBlending,depthWrite:false});
+const blade = new THREE.InstancedMesh(new THREE.BoxGeometry(0.034,0.034,0.42),mat,N);
+const guard = new THREE.InstancedMesh(new THREE.BoxGeometry(0.2,0.04,0.04),mat,N);
+blade.frustumCulled = guard.frustumCulled = false;
+scene.add(blade,guard);
+
+const GREEN = new THREE.Color(0x4dff7c), YELLOW = new THREE.Color(0xffd23a);
+const pos = new Float32Array(N*3), vel = new Float32Array(N*3), dir = new Float32Array(N*3);
+const ang = new Float32Array(N), rad = new Float32Array(N), zz = new Float32Array(N), rnd = new Float32Array(N*3);
+const fib = new Float32Array(N*3), sx = new Float32Array(N), sz = new Float32Array(N), sp = new Float32Array(N), ph = new Float32Array(N);
+for(let i=0;i<N;i++){
+  ang[i]=Math.random()*Math.PI*2; rad[i]=1.15+Math.random()*0.6; zz[i]=(Math.random()-.5)*0.6;
+  const y=1-(i+.5)/N*2, r=Math.sqrt(1-y*y), a=i*2.399963;
+  fib[i*3]=Math.cos(a)*r; fib[i*3+1]=y; fib[i*3+2]=Math.sin(a)*r;
+  rnd[i*3]=Math.random()-.5; rnd[i*3+1]=Math.random()-.5; rnd[i*3+2]=Math.random()-.5;
+  sx[i]=(Math.random()-.5)*7; sz[i]=(Math.random()-.5)*4; sp[i]=1.4+Math.random()*2.2; ph[i]=Math.random()*7;
+  dir[i*3+2]=1;
+  const c = Math.random()<.55?GREEN:YELLOW;
+  blade.setColorAt(i,c); guard.setColorAt(i,c);
+  pos[i*3]=(Math.random()-.5)*2; pos[i*3+1]=(Math.random()-.5)*2;
+}
+blade.instanceColor.needsUpdate = guard.instanceColor.needsUpdate = true;
+
+let mode = 'ring', swordMix = 0, t = 0;
+const hand = {x:0,y:0,tx:0,ty:0};
+const trail = Array.from({length:TRAIL},()=>({x:0,y:0}));
+let speed = 0;
+
+const modeBtns = [...document.querySelectorAll('#modes button[data-mode]')];
+function setMode(m){
+  if(m===mode) return;
+  mode = m;
+  modeBtns.forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.mode===m)));
+  document.getElementById('modeName').textContent = NAMES[m];
+  document.getElementById('hint').textContent = HINTS[m];
+  const k = m==='ring'?5.5 : m==='sphere'?2.5 : 1.2;
+  for(let i=0;i<N;i++){
+    vel[i*3]+=rnd[i*3]*k*2; vel[i*3+1]+=rnd[i*3+1]*k*2; vel[i*3+2]+=rnd[i*3+2]*k;
+  }
+}
+modeBtns.forEach(b=>b.addEventListener('click',()=>setMode(b.dataset.mode)));
+addEventListener('keydown',e=>{const m={'1':'ring','2':'sphere','3':'sword','4':'follow'}[e.key]; if(m) setMode(m);});
+
+// pointer stands in for the hand
+let usingCam = false;
+function pointer(e){
+  if(usingCam) return;
+  hand.tx = (e.clientX/innerWidth-.5)*2;
+  hand.ty = -(e.clientY/innerHeight-.5)*2;
+}
+addEventListener('pointermove',pointer);
+addEventListener('pointerdown',pointer);
+
+const dummy = new THREE.Object3D(), Z = new THREE.Vector3(0,0,1), D = new THREE.Vector3();
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+function frame(now){
+  const dt = Math.min(0.033,(now-(frame.last||now))/1000); frame.last = now; t += dt;
+  const px = hand.x, py = hand.y;
+  hand.x += (hand.tx-hand.x)*Math.min(1,dt*9); hand.y += (hand.ty-hand.y)*Math.min(1,dt*9);
+  const sv = Math.hypot(hand.x-px,hand.y-py)/Math.max(dt,1e-3);
+  speed += (sv-speed)*Math.min(1,dt*6);
+  for(let k=TRAIL-1;k>0;k--){trail[k].x=trail[k-1].x; trail[k].y=trail[k-1].y;}
+  trail[0].x=hand.x; trail[0].y=hand.y;
+
+  const vh = Math.tan(camera.fov*Math.PI/360)*camera.position.z;
+  const wx = vh*camera.aspect*0.8, wy = vh*0.75;
+  const cx = hand.x*wx*0.55, cy = hand.y*wy*0.55+0.35;
+  swordMix += ((mode==='sword'?1:0)-swordMix)*Math.min(1,dt*5);
+  const sc = 1 + (mode==='ring'?0:0);
+  const stiff = mode==='ring'?9: mode==='sphere'?12: mode==='follow'?14: 6, damp = Math.pow(0.0025,dt);
+
+  for(let i=0;i<N;i++){
+    const i3=i*3; let tx,ty,tz,dx,dy,dz,s=1,hide=false;
+    if(mode==='ring'){
+      const a=ang[i]+t*0.18, r=rad[i]*(1+0.05*Math.sin(t*2+i));
+      const c=Math.cos(a), sn=Math.sin(a);
+      tx=cx+c*r; ty=cy+sn*r; tz=zz[i]; dx=c; dy=sn; dz=0.15*rnd[i3+2];
+    }else if(mode==='sphere'){
+      const ca=Math.cos(t*0.6), sa=Math.sin(t*0.6);
+      const ux=fib[i3]*ca-fib[i3+2]*sa, uy=fib[i3+1], uz=fib[i3]*sa+fib[i3+2]*ca;
+      tx=cx+ux*1.25; ty=cy+uy*1.25; tz=uz*1.25;
+      // tangent swirl around the sphere
+      let t1x=uz, t1y=0, t1z=-ux; const l=Math.hypot(t1x,t1z)||1; t1x/=l; t1z/=l;
+      const t2x=uy*t1z-uz*t1y, t2y=uz*t1x-ux*t1z, t2z=ux*t1y-uy*t1x;
+      const f=0.9+0.6*Math.sin(uy*4+t*0.5), cf=Math.cos(f), sf=Math.sin(f);
+      dx=cf*t1x+sf*t2x; dy=cf*t1y+sf*t2y; dz=cf*t1z+sf*t2z;
+    }else if(mode==='sword'){
+      s = 3.2; hide = (i%3)!==0;
+      const H=7.2; let y = H/2-((ph[i]+t*sp[i])%H);
+      tx=hand.x*wx*0.4+sx[i]*(wx/3.6); ty=y*(wy/3.4)*1.0; tz=sz[i];
+      if(ty>pos[i3+1]+2.5){pos[i3]=tx;pos[i3+1]=ty;pos[i3+2]=tz;vel[i3]=vel[i3+1]=vel[i3+2]=0;}
+      dx=0; dy=-1; dz=0.05*rnd[i3];
+    }else{
+      const k=Math.min(TRAIL-1,Math.floor(i/N*TRAIL)), a=trail[k], b=trail[Math.min(TRAIL-1,k+3)];
+      const sp2=0.25+Math.min(1,speed*0.4);
+      tx=a.x*wx+rnd[i3]*sp2; ty=a.y*wy+rnd[i3+1]*sp2*0.8; tz=rnd[i3+2]*sp2*1.2;
+      dx=(a.x-b.x)*wx; dy=(a.y-b.y)*wy; dz=0;
+      const l=Math.hypot(dx,dy); if(l<1e-4){dx=1;dy=0.1*Math.sin(i);}
+    }
+    // spring toward target
+    if(!reduce || true){
+      vel[i3]  += (tx-pos[i3])*stiff*dt;   vel[i3+1]+= (ty-pos[i3+1])*stiff*dt; vel[i3+2]+= (tz-pos[i3+2])*stiff*dt;
+      vel[i3]*=damp; vel[i3+1]*=damp; vel[i3+2]*=damp;
+      pos[i3]+=vel[i3]*dt*1.0; pos[i3+1]+=vel[i3+1]*dt; pos[i3+2]+=vel[i3+2]*dt;
+    }
+    if(mode==='sword'){pos[i3]+=(tx-pos[i3])*Math.min(1,dt*6);pos[i3+1]+=(ty-pos[i3+1])*Math.min(1,dt*14);pos[i3+2]+=(tz-pos[i3+2])*Math.min(1,dt*6);}
+    const l=Math.hypot(dx,dy,dz)||1, k2=Math.min(1,dt*8);
+    dir[i3]+=(dx/l-dir[i3])*k2; dir[i3+1]+=(dy/l-dir[i3+1])*k2; dir[i3+2]+=(dz/l-dir[i3+2])*k2;
+    D.set(dir[i3],dir[i3+1],dir[i3+2]).normalize();
+    dummy.position.set(pos[i3],pos[i3+1],pos[i3+2]);
+    dummy.quaternion.setFromUnitVectors(Z,D);
+    const sw = hide ? 0 : s;
+    const sMix = hide ? 0 : 1 + (s-1)*swordMix;
+    // in non-sword modes every needle shows; in sword mode two thirds fade out
+    const vis = (mode==='sword'||swordMix>0.02) && (i%3)!==0 ? Math.max(0,1-swordMix*1.4) : 1;
+    const sc2 = sMix*vis;
+    dummy.scale.set(sc2,sc2,sc2); dummy.updateMatrix(); blade.setMatrixAt(i,dummy.matrix);
+    const g = swordMix*sc2;
+    dummy.position.addScaledVector(D,-0.02*sc2+0.02);
+    dummy.position.addScaledVector(D,0.04*sc2);
+    dummy.scale.set(Math.max(g,1e-4),Math.max(g,1e-4),Math.max(g,1e-4)); dummy.updateMatrix(); guard.setMatrixAt(i,dummy.matrix);
+  }
+  blade.instanceMatrix.needsUpdate = guard.instanceMatrix.needsUpdate = true;
+  renderer.render(scene,camera);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+// ---- webcam hand tracking (works outside the artifact viewer) ----
+const camBtn = document.getElementById('camBtn'), status = document.getElementById('status'), video = document.getElementById('cam');
+function loadScript(src){return new Promise((res,rej)=>{const s=document.createElement('script');s.src=src;s.onload=res;s.onerror=()=>rej(new Error('script'));document.head.appendChild(s);});}
+function dist(a,b){return Math.hypot(a.x-b.x,a.y-b.y,(a.z||0)-(b.z||0));}
+let cand = null, candN = 0;
+function classify(lm){
+  const w = lm[0], ext = (tip,pip)=>dist(lm[tip],w) > dist(lm[pip],w)*1.12;
+  const f = [ext(8,6),ext(12,10),ext(16,14),ext(20,18)], n = f.filter(Boolean).length;
+  if(n>=4) return 'ring';
+  if(n===0) return 'sphere';
+  if(f[0]&&f[3]&&!f[1]&&!f[2]) return 'sword';
+  return 'follow';
+}
+function onResults(r){
+  const lm = r.multiHandLandmarks && r.multiHandLandmarks[0];
+  if(!lm){status.textContent='No hand in view. Show your hand to the camera.';return;}
+  status.textContent='Tracking hand: '+NAMES[mode];
+  const p = lm[9];
+  hand.tx = (0.5-p.x)*2; hand.ty = (0.5-p.y)*2;
+  const c = classify(lm);
+  if(c===cand){candN++; if(candN>=4) setMode(c);} else {cand=c;candN=0;}
+}
+camBtn.addEventListener('click',async()=>{
+  if(usingCam) return;
+  status.textContent='Starting camera…';
+  try{
+    const stream = await navigator.mediaDevices.getUserMedia({video:{width:640,height:480,facingMode:'user'}});
+    video.srcObject = stream; await video.play(); video.style.display='block';
+    status.textContent='Loading hand model…';
+    await loadScript('https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js');
+    const hands = new Hands({locateFile:f=>'https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/'+f});
+    hands.setOptions({maxNumHands:1,modelComplexity:1,minDetectionConfidence:.6,minTrackingConfidence:.5});
+    hands.onResults(onResults);
+    usingCam = true; camBtn.textContent='Camera on'; camBtn.disabled = true;
+    document.getElementById('hint').textContent='Open hand, fist, rock sign (index + pinky), or any other pose to follow.';
+    const loop = async()=>{ if(video.readyState>=2){ try{await hands.send({image:video});}catch(e){} } requestAnimationFrame(loop); };
+    loop();
+  }catch(e){
+    status.textContent = 'Camera is not available here. Use the buttons and pointer, or open this file in your own browser for hand tracking.';
+  }
+});
+})();
+</script>
